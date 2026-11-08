@@ -2105,7 +2105,7 @@ describe("Migrator", () => {
       {
         id: pk,
         first: { type: "TEXT", meta: {} },
-        second: { type: "TEXT", meta: {} },
+        second: { type: "TEXT", meta: { nullable: true } },
       } as any,
       [],
       { safe: true, onSkip: (change) => skipped.push(change) },
