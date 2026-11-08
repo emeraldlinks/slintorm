@@ -2083,6 +2083,43 @@ describe("Migrator", () => {
     expect(back.rows[0].second).toBe("b");
   });
 
+  it("safe ensureTable adds columns but never drops them", async () => {
+    if (driver === "mongodb") return;
+    const pk = { type: driver === "postgres" ? "SERIAL" : "INTEGER", meta: { primaryKey: true, auto: true } };
+    const v1 = {
+      id: pk,
+      first: { type: "TEXT", meta: {} },
+      obsolete: { type: "TEXT", meta: { nullable: true } },
+    };
+    await new Migrator(exec(), driver as any).migrateSchema({
+      MigSafe: { table: "mig_safe", fields: v1 as any, relations: [] } as any,
+    });
+    await exec()(
+      `INSERT INTO ${qi("mig_safe")} (${qi("first")}, ${qi("obsolete")}) VALUES (?, ?)`,
+      ["keep", "still here"],
+    );
+
+    const skipped: string[] = [];
+    await new Migrator(exec(), driver as any).ensureTable(
+      "mig_safe",
+      {
+        id: pk,
+        first: { type: "TEXT", meta: {} },
+        second: { type: "TEXT", meta: {} },
+      } as any,
+      [],
+      { safe: true, onSkip: (change) => skipped.push(change) },
+    );
+
+    const row: any = await exec()(`SELECT * FROM ${qi("mig_safe")} LIMIT 1`, []);
+    expect(row.rows[0].obsolete).toBe("still here");
+    expect(skipped).toContain("DROP COLUMN obsolete");
+
+    await exec()(`INSERT INTO ${qi("mig_safe")} (${qi("first")}, ${qi("second")}) VALUES (?, ?)`, ["a", "b"]);
+    const back: any = await exec()(`SELECT * FROM ${qi("mig_safe")} WHERE ${qi("second")} = 'b'`, []);
+    expect(back.rows.length).toBe(1);
+  });
+
   it("ensureTable is idempotent — repeated startup does not error", async () => {
     if (driver === "mongodb") return;
     const schema = {

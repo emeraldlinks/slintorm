@@ -7,6 +7,9 @@
  *   npx slintorm rollback      — roll back the last batch
  *   npx slintorm generate      — re-generate schema/generated.ts + .json
  *   npx slintorm status        — show applied / pending migrations
+ *   npx slintorm diff          — show additive schema drift (dry-run)
+ *   npx slintorm diff --apply  — apply additive drift, never destructive
+ *   npx slintorm reconcile     — alias for `diff --apply`
  *   npx slintorm fresh         — drop all tables, re-run all migrations
  *   npx slintorm --help        — show help
  *
@@ -705,9 +708,24 @@ function schemaToPlan(schema: Record<string, any>): MigrationUnit[] {
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// ─── Schema diff (dry-run) ─────────────────────────────────────────────────
-async function cmdDiff(cfg: ORMConfig) {
-  head("Schema diff (dry-run)…");
+// ─── Schema diff / reconcile (additive only) ───────────────────────────────
+// A read-only `diff` and an opt-in `--apply` (or `reconcile`). Both use the
+// same additive-only planner: create missing tables, add missing columns,
+// indexes, constraints, and foreign keys. Anything destructive — dropping a
+// column or applying `@rename` — is reported but never executed.
+function recordingExec(real: ExecFn, statements: string[]): ExecFn {
+  return async (sql, params = []) => {
+    if (/^\s*(select|pragma|show|with)\b/i.test(sql)) {
+      return real(sql, params);
+    }
+    statements.push(sql.trim());
+    return { rows: [] };
+  };
+}
+
+async function cmdDiff(cfg: ORMConfig, rawArgs: string[] = []) {
+  const apply = rawArgs.includes("--apply");
+  head(apply ? "Reconciling schema (additive changes only)…" : "Schema diff (dry-run)…");
 
   const exec   = await buildExec(cfg);
   const driver = cfg.driver ?? "sqlite";
@@ -726,27 +744,57 @@ async function cmdDiff(cfg: ORMConfig) {
 
   const fullSchema = withSyntheticPivots(schema);
   const plan = schemaToPlan(fullSchema);
-  const migrator = new Migrator(exec, driver as any);
-  let totalStatements = 0;
+
+  const statements: string[] = [];
+  const skipped: string[] = [];
+  const planner = new Migrator(recordingExec(exec, statements), driver as any);
 
   for (const unit of plan) {
     const modelDef = fullSchema[unit.modelName];
     if (!modelDef) continue;
-    const stmts = await migrator.diffSchema(unit.tableName, modelDef.fields, modelDef.relations ?? [], true);
-    if (stmts.length) {
-      console.log(`\n  ${c.cyan}${unit.tableName}${c.reset}`);
-      for (const stmt of stmts) {
-        console.log(`    ${c.dim}${stmt}${c.reset}`);
-        totalStatements++;
-      }
+    await planner.ensureTable(unit.tableName, modelDef.fields, modelDef.relations ?? [], {
+      safe: true,
+      onSkip: (change) => skipped.push(`${unit.tableName}: ${change}`),
+    });
+  }
+
+  if (!statements.length) {
+    ok("No additive changes detected — schema is up to date.");
+  } else {
+    console.log(`\n  ${c.cyan}Additive changes${c.reset} (${statements.length} statement${statements.length === 1 ? "" : "s"}):\n`);
+    for (const stmt of statements) {
+      console.log(`    ${c.dim}${stmt.replace(/\n/g, "\n    ")}${c.reset}`);
     }
   }
 
-  if (!totalStatements) {
-    ok("No changes detected — schema is up to date.");
-  } else {
-    info(`${totalStatements} SQL statement${totalStatements === 1 ? "" : "s"} would be executed.`);
+  if (skipped.length) {
+    console.log(`\n  ${c.yellow}Not applied${c.reset} (destructive or non-additive; change these manually if intended):\n`);
+    for (const change of skipped) console.log(`    ${c.yellow}·${c.reset} ${change}`);
   }
+
+  if (!apply) {
+    if (statements.length) {
+      info("Dry run — re-run with `npx slintorm diff --apply` or `npx slintorm reconcile` to apply these.");
+    }
+    return;
+  }
+
+  if (!statements.length) return;
+
+  info(`Applying ${statements.length} additive statement${statements.length === 1 ? "" : "s"}…`);
+  const migrator = new Migrator(exec, driver as any);
+
+  for (let idx = 0; idx < plan.length; idx++) {
+    const unit = plan[idx];
+    const modelDef = fullSchema[unit.modelName];
+    if (!modelDef) continue;
+    progressBar(idx, plan.length, `Reconciling ${unit.tableName}`);
+    await migrator.ensureTable(unit.tableName, modelDef.fields, modelDef.relations ?? [], { safe: true });
+  }
+
+  progressBar(plan.length, plan.length, "Done");
+  progressBarDone();
+  ok(`Reconciled ${plan.length} table${plan.length === 1 ? "" : "s"} — no destructive changes applied.`);
 }
 
 // ─── Seed command ────────────────────────────────────────────────────────────
@@ -1226,7 +1274,8 @@ ${c.bold}Commands:${c.reset}
   ${c.cyan}status${c.reset}      Show applied / pending migrations
   ${c.cyan}fresh${c.reset}       Drop all tables then re-run all migrations
   ${c.cyan}drop-tracking${c.reset} Drop the internal migration tracking table
-  ${c.cyan}diff${c.reset}        Show schema diff without applying changes (dry-run)
+  ${c.cyan}diff${c.reset}        Show additive schema drift (dry-run); ${c.white}--apply${c.reset} applies it
+  ${c.cyan}reconcile${c.reset}   Additive-only reconcile — same as ${c.white}diff --apply${c.reset}
   ${c.cyan}seed${c.reset}        Run database seeders from seed/ directory
 
 
@@ -1252,6 +1301,11 @@ ${c.bold}Migration records:${c.reset}
 ${c.bold}Rollback behavior:${c.reset}
   Rollback drops the tables for the rolled-back batch, then rebuilds the
   tables for the target batch from its schema snapshot automatically.
+
+${c.bold}Reconcile (safe):${c.reset}
+  ${c.white}diff --apply${c.reset} / ${c.white}reconcile${c.reset} only add missing tables, columns,
+  indexes, constraints, and foreign keys. Column drops and @rename are
+  reported but never executed — use rollback/fresh or manual SQL for those.
 `);
 }
 
@@ -1274,7 +1328,8 @@ async function main() {
     case "status":        await cmdStatus(cfg);         break;
     case "fresh":         await cmdFresh(cfg);          break;
     case "drop-tracking": await cmdDropTracking(cfg);   break;
-    case "diff":          await cmdDiff(cfg);           break;
+    case "diff":          await cmdDiff(cfg, args);     break;
+    case "reconcile":     await cmdDiff(cfg, [...args, "--apply"]); break;
     case "seed":          await cmdSeed(cfg, args);     break;
     default:
       fail(`Unknown command: ${c.bold}${command}${c.reset}`);

@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `npx slintorm diff --apply` and `npx slintorm reconcile` — additive-only
+  reconcile for existing databases. Creates missing tables and adds missing
+  columns, indexes, constraints, and foreign keys. Column drops and `@rename`
+  are reported but never executed.
+- `Migrator.ensureTable()` accepts `{ safe: true }` to skip destructive changes.
+
 ## [1.10.1] — 2026-10-28
 
 ### Fixed

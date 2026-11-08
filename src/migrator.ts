@@ -27,6 +27,13 @@ export interface SchemaModel {
   table?: string;
 }
 
+export interface EnsureTableOptions {
+  /** Additive-only mode: never drop a column or rename one. */
+  safe?: boolean;
+  /** Called for each change skipped because of `safe`. */
+  onSkip?: (message: string) => void;
+}
+
 // Known relation directive key prefixes — checked with and without leading "@"
 const RELATION_DIRECTIVE_ROOTS = [
   "relation",
@@ -205,7 +212,8 @@ export class Migrator {
   async ensureTable(
     table: string,
     schema: Record<string, FieldInfo>,
-    relations?: Relation[]
+    relations?: Relation[],
+    options: EnsureTableOptions = {}
   ) {
     table = table.toLowerCase();
     if (this.processedTables.has(table)) return;
@@ -558,6 +566,10 @@ export class Migrator {
       for (const existingCol of existingCols) {
         if (validCols.has(existingCol)) continue;
         if (["createdat", "updatedat", "deletedat"].includes(existingCol)) continue;
+        if (options.safe) {
+          options.onSkip?.(`DROP COLUMN ${existingCol}`);
+          continue;
+        }
         try {
           await this.exec(`ALTER TABLE ${this.qt(table)} DROP COLUMN ${this.qt(existingCol)}`);
         } catch {}
@@ -568,6 +580,10 @@ export class Migrator {
         if (renameVal) {
           const oldName = String(renameVal).toLowerCase();
           if (existingCols.includes(oldName) && !existingCols.includes(col.toLowerCase())) {
+            if (options.safe) {
+              options.onSkip?.(`RENAME COLUMN ${oldName} TO ${col}`);
+              continue;
+            }
             try {
               await this.exec(`ALTER TABLE ${this.qt(table)} RENAME COLUMN ${this.qt(oldName)} TO ${this.qt(col)}`);
             } catch {}

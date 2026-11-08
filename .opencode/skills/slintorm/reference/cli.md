@@ -11,9 +11,14 @@ npx slintorm <command>
 | `rollback [n]` | revert the last n migrations |
 | `status` | show applied / pending |
 | `fresh` | drop everything and re-migrate — **destroys data** |
-| `diff` | show schema drift |
+| `diff` | show additive schema changes — dry-run |
+| `diff --apply` / `reconcile` | apply additive drift only — never drops columns or renames |
 | `seed [name]` | run a seed |
 | `drop-tracking` | remove migration tracking rows |
+
+`reconcile` creates missing tables and adds missing columns, indexes,
+constraints, and foreign keys. Destructive or non-additive changes (column
+drops, `@rename`) are printed under “Not applied”, never executed.
 
 Run `npx slintorm help` for flags.
 

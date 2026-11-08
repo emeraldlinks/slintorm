@@ -644,10 +644,19 @@ npx slintorm rollback          # Roll back the last batch
 npx slintorm rollback <name>   # Roll back to a specific migration name
 npx slintorm rollback --to 2   # Roll back to a specific batch number
 npx slintorm status            # Show applied / pending migrations
+npx slintorm diff              # Show additive schema drift (dry-run)
+npx slintorm diff --apply      # Apply only additive drift
+npx slintorm reconcile         # Alias for diff --apply
 npx slintorm fresh             # Drop all tables, then re-run all migrations
 npx slintorm drop-tracking     # Drop the _slint_migrations table (irreversible — production cutover only)
 npx slintorm --help            # Show help
 ```
+
+`diff --apply` / `reconcile` is the safe path for bringing an existing database
+in line with your local schema: it creates missing tables and adds missing
+columns, indexes, constraints, and foreign keys. It never drops a column or
+applies `@rename` — those are reported under “Not applied” so you can review
+them and use `rollback`, `fresh`, or manual SQL deliberately.
 
 Config file (`slintorm.config.js` in your project root, or a `"slintorm"` key in `package.json`):
 
