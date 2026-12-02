@@ -441,7 +441,9 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     options.hooks?.onProgress?.(index, pending.length, unit);
 
     try {
-      await migrator.ensureTable(unit.tableName, modelDef.fields, modelDef.relations ?? []);
+      // Safe: migrate never silently drops removed columns or applies renames;
+      // destructive changes are left for an explicit hand-written migration.
+      await migrator.ensureTable(unit.tableName, modelDef.fields, modelDef.relations ?? [], { safe: true });
       await insertMigrationRow(options.exec, driver as string, unit.name, batch);
       writeMigrationRecord(dir, unit, batch, modelDef);
       appliedCount++;

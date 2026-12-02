@@ -885,6 +885,16 @@ Validates field value at insert/update time. Throws `ValidationError` on mismatc
 | `@minLength:N` | String must be ≥ N characters |
 | `@maxLength:N` | String must be ≤ N characters |
 
+**`@maxLength` is app validation only — it never changes DDL.** `ValidationError`
+(`ORMError`, code `VALIDATION_ERROR`) is thrown on `insert()`/`update()`/etc.
+
+### @length — DDL string width (not runtime validation)
+
+`@length:N` sizes **string** columns as `VARCHAR(N)` when a column is created or
+added; existing columns are not re-typed; **SQLite does not enforce width**;
+non-string columns ignore it; `@enum`'s `VARCHAR(255)` is unaffected. Independent
+of `@maxLength`.
+
 ### @pattern — custom regex [v1.7]
 
 | Annotation | Behavior |

@@ -178,7 +178,7 @@ export class Migrator {
     for (const [name, model] of Object.entries(schema)) {
       if (!model.table) model.table = name.toLowerCase();
       if (this.driver !== "mongodb") this.ensureTimestamps(model);
-      await this.ensureTable(model.table, model.fields, model.relations || []);
+      await this.ensureTable(model.table, model.fields, model.relations || [], { safe: true });
       if (this.driver !== "mongodb") await this.applyDefaults(model.table, model.fields);
     }
   }
@@ -288,21 +288,34 @@ export class Migrator {
       } else {
         sqlType = tsTypeToSqlType(info.type);
         const lengthVal = this.m(meta, "length");
-        if (lengthVal && /char|varchar/i.test(sqlType)) {
-          sqlType = sqlType.replace(/\(.+\)$/, "") + `(${lengthVal})`;
+        // @length:<n> sizes string columns as VARCHAR(n). tsTypeToSqlType
+        // emits TEXT for strings, which never matches /char|varchar/, so a
+        // bare `TEXT` string previously left @length silently ignored. SQLite
+        // accepts VARCHAR(n) but does not enforce the width; Postgres/MySQL
+        // enforce it. Only applies to string columns, never INTEGER/BOOLEAN/
+        // DATETIME, and @maxLength (app validation) is a separate namespace.
+        const isStringCol = sqlType === "TEXT" || /char|varchar/i.test(sqlType);
+        const lengthNum = Number(lengthVal);
+        if (lengthVal != null && lengthVal !== "" && lengthVal !== true && isStringCol && Number.isInteger(lengthNum) && lengthNum > 0) {
+          sqlType = `VARCHAR(${lengthNum})`;
         }
       }
 
       // ---- NULLABILITY -----------------------------------------------
-      const isNullableMeta   = this.hasM(meta, "nullable");
+      // Honor explicit `:false`: `@nullable`/`@notnull` with no value are true,
+      // `@nullable:false` means NOT NULL, `@notnull:false`/`@unique:false`
+      // means not nullable-required/not unique. Presence-only `hasM` can't tell.
+      const flagOn = (v: any) => v === true || v === "true" || v === 1 || v === "1";
+      const flagOff = (v: any) => v === false || v === "false" || v === 0 || v === "0";
+      const isNullableMeta   = flagOn(this.m(meta, "nullable")) && !flagOff(this.m(meta, "nullable"));
       const isOptionalType   = typeStr.includes("undefined");
       const isOptionalField  = !!(info as any).optional;
       const isSoftDelete     = this.hasM(meta, "softDelete");
       const isEnumNoDefault  = !!enumVal && this.m(meta, "default") === undefined;
-      const isUnique         = this.hasM(meta, "unique");
+      const isUnique         = this.hasM(meta, "unique") && !flagOff(this.m(meta, "unique"));
+      const notNullVal       = this.m(meta, "notnull") ?? this.m(meta, "not null");
       const isExplicitNotNull =
-        this.hasM(meta, "not null") ||
-        this.hasM(meta, "notnull")  ||
+        (notNullVal !== undefined && !flagOff(notNullVal)) ||
         meta["not null"] === true   ||
         meta["notnull"]  === true;
 
@@ -370,7 +383,8 @@ export class Migrator {
         } else if (typeof defVal === "boolean") {
           defaultClause = `DEFAULT ${defVal ? "TRUE" : "FALSE"}`;
         } else if (typeof defVal === "string") {
-          defaultClause = `DEFAULT '${defVal}'`;
+          // Escape single quotes so a string default can't break the DDL / inject SQL.
+          defaultClause = `DEFAULT '${defVal.replace(/'/g, "''")}'`;
         } else {
           defaultClause = `DEFAULT ${defVal}`;
         }
@@ -437,17 +451,22 @@ export class Migrator {
 
       colsSql.push(parts);
 
-      // ---- COLUMN COMMENT (Postgres) ---------------------------------
+      // ---- COLUMN COMMENT -------------------------------------------
       const comment = this.m(meta, "comment");
       if (comment && this.driver === "postgres") {
         commentSql.push(
           `COMMENT ON COLUMN ${this.qt(table)}.${this.qt(col)} IS '${String(comment).replace(/'/g, "''")}'`
         );
       }
+      // MySQL carries column comments inline, not via COMMENT ON COLUMN.
+      if (comment && this.driver === "mysql") {
+        colsSql[colsSql.length - 1] += ` COMMENT '${String(comment).replace(/'/g, "''")}'`;
+      }
 
       // ---- INDEX (single-column) ------------------------------------
       const indexVal = this.m(meta, "index");
-      if (indexVal) {
+      const indexOn = indexVal !== false && indexVal !== "false" && indexVal !== null && indexVal !== undefined && indexVal !== 0 && indexVal !== "0";
+      if (indexVal && indexOn) {
         const indexStr = String(indexVal);
         let uniquePrefix = "";
         let whereClause = "";
@@ -563,18 +582,23 @@ export class Migrator {
           .filter(Boolean) as string[]
       );
 
-      for (const existingCol of existingCols) {
-        if (validCols.has(existingCol)) continue;
-        if (["createdat", "updatedat", "deletedat"].includes(existingCol)) continue;
-        if (options.safe) {
-          options.onSkip?.(`DROP COLUMN ${existingCol}`);
-          continue;
+      // Compute @rename targets up front so a renamed-away column is never
+      // dropped and a renamed-to column is never re-added empty.
+      const renamedOldNames = new Set<string>();
+      const renamedNewNames = new Set<string>();
+      for (const [col, info] of Object.entries(schema)) {
+        const renameVal = this.m(info?.meta, "rename");
+        if (!renameVal) continue;
+        const oldName = String(renameVal).toLowerCase();
+        const newName = col.toLowerCase();
+        if (existingCols.includes(oldName) && !existingCols.includes(newName)) {
+          renamedOldNames.add(oldName);
+          renamedNewNames.add(newName);
         }
-        try {
-          await this.exec(`ALTER TABLE ${this.qt(table)} DROP COLUMN ${this.qt(existingCol)}`);
-        } catch {}
       }
 
+      // 1) RENAME COLUMN first — running DROP before RENAME would drop the
+      //    source column and silently lose its data.
       for (const [col, info] of Object.entries(schema)) {
         const renameVal = this.m(info?.meta, "rename");
         if (renameVal) {
@@ -591,11 +615,28 @@ export class Migrator {
         }
       }
 
+      // 2) DROP removed columns (never a renamed-away source, a renamed-to
+      //    target, or the auto timestamps).
+      for (const existingCol of existingCols) {
+        if (validCols.has(existingCol)) continue;
+        if (renamedOldNames.has(existingCol) || renamedNewNames.has(existingCol)) continue;
+        if (["createdat", "updatedat", "deletedat"].includes(existingCol)) continue;
+        if (options.safe) {
+          options.onSkip?.(`DROP COLUMN ${existingCol}`);
+          continue;
+        }
+        try {
+          await this.exec(`ALTER TABLE ${this.qt(table)} DROP COLUMN ${this.qt(existingCol)}`);
+        } catch {}
+      }
+
+      // 3) ADD missing columns; skip anything satisfied by a rename.
       for (const colDef of colsSql) {
         const rawColName = this.leadingIdentifier(colDef);
         if (!rawColName) continue;
         const colName = rawColName.toLowerCase();
         if (existingCols.includes(colName)) continue;
+        if (renamedNewNames.has(colName)) continue;
 
         const safeColDef = this.safeAddColumnDef(colDef);
 
@@ -851,9 +892,91 @@ export class Migrator {
       sqlType = this.driver === "sqlite" ? "TEXT" : this.driver === "postgres" ? "TIMESTAMPTZ" : "DATETIME";
     } else {
       sqlType = tsTypeToSqlType(info.type);
+      const lengthVal = this.m(meta, "length");
+      const lengthNum = Number(lengthVal);
+      const isStringCol = sqlType === "TEXT" || /char|varchar/i.test(sqlType);
+      if (lengthVal != null && lengthVal !== "" && lengthVal !== true && isStringCol && Number.isInteger(lengthNum) && lengthNum > 0) {
+        sqlType = `VARCHAR(${lengthNum})`;
+      }
     }
     if (!sqlType) return null;
-    return `${this.qt(col)} ${sqlType}`;
+
+    // Full column definition: every DDL-affecting directive reconciles at
+    // creation, not just the type. (Mirrors ensureTable; `forAlter` callers
+    // sanitise for ALTER via safeAddColumnDef.)
+    const flagOn = (v: any) => v === true || v === "true" || v === 1 || v === "1";
+    const flagOff = (v: any) => v === false || v === "false" || v === 0 || v === "0";
+    const typeStr = String(info.type).trim();
+    const isStringCol = sqlType === "TEXT" || /char|varchar/i.test(sqlType);
+
+    // MySQL keyed TEXT columns need a bounded key length.
+    const inKeySpec = flagOn(this.m(meta, "unique")) || this.m(meta, "primaryKey") === true ||
+      (this.m(meta, "index") !== undefined && !flagOff(this.m(meta, "index")) && this.m(meta, "index") !== null);
+    if (this.driver === "mysql" && inKeySpec && /^(TEXT|LONGTEXT|MEDIUMTEXT|TINYTEXT|BLOB)$/i.test(sqlType)) {
+      const lenVal = this.m(meta, "length");
+      const len = lenVal === undefined || lenVal === null ? 191 : Number(lenVal);
+      sqlType = `VARCHAR(${Number.isFinite(len) && len > 0 ? len : 191})`;
+    }
+
+    // NULLABILITY
+    const notNullVal = this.m(meta, "notnull") ?? this.m(meta, "not null");
+    const isExplicitNotNull = (notNullVal !== undefined && !flagOff(notNullVal)) || meta["notnull"] === true || meta["not null"] === true;
+    const isUnique = flagOn(this.m(meta, "unique")) && !flagOff(this.m(meta, "unique"));
+    const isOmitDb = this.hasM(meta, "omitdb") || this.hasM(meta, "omit");
+    const isNullableMeta = flagOn(this.m(meta, "nullable")) && !flagOff(this.m(meta, "nullable"));
+    const isNullable = !isUnique && !isExplicitNotNull &&
+      (isOmitDb || isNullableMeta || typeStr.includes("undefined") || !!(info as any).optional ||
+       this.hasM(meta, "softDelete") || (!!enumVal && this.m(meta, "default") === undefined));
+    const nullFrag = isNullable ? "" : "NOT NULL";
+
+    // DEFAULT
+    let defaultClause = "";
+    const defVal = this.m(meta, "default");
+    const isJson2 = isJson;
+    if (defVal !== undefined && defVal !== null) {
+      if (defVal === "CURRENT_TIMESTAMP") defaultClause = this.driver === "sqlite" ? "DEFAULT (datetime('now'))" : "DEFAULT CURRENT_TIMESTAMP";
+      else if (typeof defVal === "boolean") defaultClause = `DEFAULT ${defVal ? "TRUE" : "FALSE"}`;
+      else if (typeof defVal === "string") defaultClause = `DEFAULT '${defVal.replace(/'/g, "''")}'`;
+      else defaultClause = `DEFAULT ${defVal}`;
+    }
+    // MySQL refuses a DEFAULT on BLOB/TEXT.
+    if (this.driver === "mysql" && defVal !== undefined && defVal !== null && /^(TEXT|LONGTEXT|MEDIUMTEXT|TINYTEXT|BLOB|JSON)$/i.test(sqlType) && !isStringCol) {
+      const lenVal = this.m(meta, "length");
+      const len = lenVal === undefined || lenVal === null ? 191 : Number(lenVal);
+      sqlType = `VARCHAR(${Number.isFinite(len) && len > 0 ? len : 191})`;
+    }
+    const defaultFn = this.m(meta, "defaultFn");
+    if (defaultFn) defaultClause = `DEFAULT ${defaultFn}`;
+    const jsonDefault = this.m(meta, "jsonDefault");
+    if (isJson2 && jsonDefault) defaultClause = `DEFAULT '${JSON.stringify(jsonDefault).replace(/'/g, "''")}'`;
+    if (this.hasM(meta, "softDelete") && !defaultClause) defaultClause = "DEFAULT NULL";
+    if (this.hasM(meta, "onUpdateNow") && this.driver === "mysql") {
+      defaultClause = defaultClause ? `${defaultClause} ON UPDATE CURRENT_TIMESTAMP` : "ON UPDATE CURRENT_TIMESTAMP";
+    }
+
+    // PRIMARY KEY / AUTO
+    let pkFragment = "";
+    if (this.hasM(meta, "auto") && !forAlter) {
+      if (this.driver === "sqlite") { sqlType = "INTEGER"; pkFragment = "PRIMARY KEY AUTOINCREMENT"; }
+      else if (this.driver === "postgres") { sqlType = "SERIAL"; pkFragment = "PRIMARY KEY"; }
+      else { sqlType = "INTEGER"; pkFragment = "AUTO_INCREMENT PRIMARY KEY"; }
+    } else if (this.m(meta, "primaryKey") === true && !forAlter) {
+      pkFragment = "PRIMARY KEY";
+    }
+
+    // GENERATED / COLLATE / CHECK
+    const generatedAlways = this.m(meta, "generatedAlways");
+    const generated = generatedAlways ? `GENERATED ALWAYS AS (${generatedAlways}) STORED` : "";
+    const collateVal = this.m(meta, "collate");
+    const collate = collateVal ? `COLLATE ${collateVal}` : "";
+    const checkVal = this.m(meta, "check");
+    const check = checkVal ? `CHECK (${checkVal})` : "";
+    const uniqueFrag = isUnique && !pkFragment.includes("PRIMARY KEY") ? `CONSTRAINT ${this.qt(`unq_${table}_${col}`)} UNIQUE` : "";
+
+    const parts = [this.qt(col), sqlType, pkFragment, nullFrag, defaultClause, generated, collate, check, uniqueFrag].filter(Boolean).join(" ");
+    // MySQL column comment is inline.
+    const commentVal = this.m(meta, "comment");
+    return parts + (commentVal && this.driver === "mysql" ? ` COMMENT '${String(commentVal).replace(/'/g, "''")}'` : "");
   }
 
   // ----------------------------------------------------------------

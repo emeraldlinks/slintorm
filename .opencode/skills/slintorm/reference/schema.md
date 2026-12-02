@@ -138,9 +138,13 @@ soft-delete column, or is an enum with no default.
 | `@comment:<text>` | column comment |
 | `@check` | CHECK constraint |
 
-> **`@length` is DDL-only.** It sizes the column and does **not** reject
-> over-long values at runtime. Use `@maxLength` if you want an actual
-> guarantee — that one is enforced and throws a `ValidationError`.
+> **`@length` is DDL-only.** It sizes **string** columns as `VARCHAR(n)`
+> (applied when a column is created/added; existing columns are not re-typed;
+> **SQLite does not enforce width**; `@enum`'s `VARCHAR(255)` is unaffected;
+> non-string columns ignore it) and does **not** reject over-long values at
+> runtime. Use `@maxLength` if you want an actual guarantee — that one is
+> enforced by app validation and throws a `ValidationError`, but is **not** a
+> DDL key.
 
 **Referential**
 

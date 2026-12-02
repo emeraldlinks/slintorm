@@ -658,6 +658,14 @@ columns, indexes, constraints, and foreign keys. It never drops a column or
 applies `@rename` — those are reported under “Not applied” so you can review
 them and use `rollback`, `fresh`, or manual SQL deliberately.
 
+`npx slintorm migrate` and `orm.migrate()` run in the same safe mode: a
+removed column is **not** silently dropped and a `@rename` is **not** silently
+applied (no data loss); such changes are skipped. Type, nullability, default,
+and constraint changes on an **existing** column are not diffed/altered, and
+meta-only changes that emit no SQL produce nothing to migrate — use
+`npx slintorm diff` to preview, and write a manual migration for anything
+destructive or non-additive.
+
 Config file (`slintorm.config.js` in your project root, or a `"slintorm"` key in `package.json`):
 
 ```js

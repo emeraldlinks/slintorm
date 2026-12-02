@@ -258,7 +258,8 @@ export async function createModelFactory(adapter: DBAdapter, schema?: Record<str
       // tables are managed by migrations outside the request path.
       if (isPostgrest) return;
       const schemaForTable = buildSchemaForItem(item);
-      await migrator.ensureTable(tableName, schemaForTable?.fields || {}, schemaForTable?.relations);
+      // Safe auto-migration: never silently drop removed columns or rename on insert.
+      await migrator.ensureTable(tableName, schemaForTable?.fields || {}, schemaForTable?.relations, { safe: true });
     }
 
     /** Adds `deletedAt IS NULL` when the model is soft-delete and the caller

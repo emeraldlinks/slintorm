@@ -1,5 +1,6 @@
 import { AdvancedQueryBuilder } from "./extra_clauses.js";
 import type { ExecFn } from "./types.ts";
+import { ORMError } from "./db-error.js";
 
 // ============================================================
 // SOFT DELETE
@@ -115,9 +116,9 @@ export type FieldRules<T> = {
   };
 };
 
-export class ValidationError extends Error {
+export class ValidationError extends ORMError {
   constructor(public errors: Record<string, string>) {
-    super("Validation failed: " + Object.values(errors).join("; "));
+    super("Validation failed: " + Object.values(errors).join("; "), { code: "VALIDATION_ERROR" }, null);
     this.name = "ValidationError";
   }
 }

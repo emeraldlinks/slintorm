@@ -7,7 +7,8 @@ export type ORMErrorCode =
   | "NOT_NULL_VIOLATION"
   | "FOREIGN_KEY_VIOLATION"
   | "CHECK_VIOLATION"
-  | "UNKNOWN_CONSTRAINT";
+  | "UNKNOWN_CONSTRAINT"
+  | "VALIDATION_ERROR";
 
 export interface ORMErrorMeta {
   code:    ORMErrorCode;

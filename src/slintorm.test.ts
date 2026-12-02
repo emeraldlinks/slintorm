@@ -2120,6 +2120,113 @@ describe("Migrator", () => {
     expect(back.rows.length).toBe(1);
   });
 
+  it("@length sizes string columns as VARCHAR(n); @maxLength does not affect DDL", async () => {
+    if (driver !== "sqlite") return;
+    const pk = { type: "INTEGER", meta: { primaryKey: true, auto: true } };
+    await new Migrator(exec(), "sqlite").migrateSchema({
+      LenF1: {
+        table: "len_f1",
+        fields: {
+          id: pk,
+          name: { type: "string", meta: { length: 100 } },
+          code: { type: "string", meta: { length: "42" } },
+          note: { type: "string", meta: { maxLength: 50 } },
+          plain: { type: "string", meta: {} },
+          num: { type: "number", meta: { length: 8 } },
+        } as any,
+        relations: [],
+      } as any,
+    });
+    const info: any = await exec()(`PRAGMA table_info(len_f1)`, []);
+    const colType = (n: string) => info.rows.find((r: any) => r.name === n)?.type;
+    expect(colType("name")).toBe("VARCHAR(100)");
+    expect(colType("code")).toBe("VARCHAR(42)");
+    expect(colType("note")).toBe("TEXT");      // @maxLength is app validation, not DDL
+    expect(colType("plain")).toBe("TEXT");
+    expect(colType("num")).toBe("INTEGER");    // @length never sizes non-strings
+  });
+
+  it("runMigrations (npx slintorm migrate) never silently drops removed columns", async () => {
+    if (driver !== "sqlite") return;
+    const pk = { type: "INTEGER", meta: { primaryKey: true, auto: true } };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slintorm-mig-safe-"));
+    const schema = (fields: any) => ({ MigSafe2: { table: "mig_safe2", fields: { id: pk, ...fields }, relations: [] } });
+    await runMigrations({ exec: exec(), driver: "sqlite", dir, schema: schema({ keep: { type: "TEXT", meta: {} }, obsolete: { type: "TEXT", meta: { nullable: true } } }) });
+    await exec()(`INSERT INTO ${qi("mig_safe2")} (${qi("keep")}, ${qi("obsolete")}) VALUES (?, ?)`, ["a", "still here"]);
+    await runMigrations({ exec: exec(), driver: "sqlite", dir, schema: schema({ keep: { type: "TEXT", meta: {} } }) });
+    const info: any = await exec()(`PRAGMA table_info(mig_safe2)`, []);
+    expect(info.rows.some((r: any) => r.name === "obsolete")).toBe(true);   // not dropped
+    const row: any = await exec()(`SELECT ${qi("obsolete")} FROM ${qi("mig_safe2")} LIMIT 1`, []);
+    expect(row.rows[0].obsolete).toBe("still here");
+  });
+
+  it("@rename renames before dropping and does not lose data", async () => {
+    if (driver !== "sqlite") return;
+    const pk = { type: "INTEGER", meta: { primaryKey: true, auto: true } };
+    const m = new Migrator(exec(), "sqlite");
+    await m.ensureTable("rename_t", { id: pk, a: { type: "TEXT", meta: {} } } as any, []);
+    await exec()(`INSERT INTO ${qi("rename_t")} (${qi("a")}) VALUES (?)`, ["hello"]);
+    // non-safe raw ensureTable; @rename + renamed field
+    const m2 = new Migrator(exec(), "sqlite");
+    await m2.ensureTable("rename_t", { id: pk, z: { type: "TEXT", meta: { rename: "a" } } } as any, []);
+    const info: any = await exec()(`PRAGMA table_info(rename_t)`, []);
+    const names = info.rows.map((r: any) => r.name);
+    expect(names).toContain("z");
+    expect(names.includes("a")).toBe(false); // old name renamed away, not dropped+re-added
+    const row: any = await exec()(`SELECT * FROM ${qi("rename_t")} LIMIT 1`, []);
+    expect(row.rows[0].z).toBe("hello");   // data preserved
+    expect(row.rows[0].a === undefined).toBe(true);
+  });
+
+  it("ValidationError is an ORMError (VALIDATION_ERROR)", async () => {
+    const { ValidationError } = await import("./extensions.js");
+    const { ORMError } = await import("./db-error.js");
+    const err = new ValidationError({ summary: "must be at most 1000 characters" });
+    expect(err instanceof ORMError).toBe(true);
+    expect(err instanceof ValidationError).toBe(true);
+    expect(err.name).toBe("ValidationError");
+    expect((err as any).ormCode).toBe("VALIDATION_ERROR");
+    expect(err.errors.summary).toBe("must be at most 1000 characters");
+    expect(err.message).toContain("must be at most 1000 characters");
+  });
+
+  it("explicit :false on nullable / notnull / unique / index is honored", async () => {
+    if (driver !== "sqlite") return;
+    const pk = { type: "INTEGER", meta: { primaryKey: true, auto: true } };
+    await new Migrator(exec(), "sqlite").migrateSchema({
+      Flags: {
+        table: "flags_t",
+        fields: {
+          id: pk,
+          a: { type: "string", meta: { nullable: false } },       // @nullable:false → NOT NULL
+          b: { type: "string", meta: { notnull: false, nullable: true } }, // @notnull:false → nullable
+          c: { type: "string", meta: { unique: false } },         // @unique:false → not unique
+          d: { type: "string", meta: { index: false } },          // @index:false → no index
+        } as any,
+        relations: [],
+      } as any,
+    });
+    const info: any = await exec()(`PRAGMA table_info(flags_t)`, []);
+    const notnull = (n: string) => info.rows.find((r: any) => r.name === n)?.notnull === 1;
+    expect(notnull("a")).toBe(true);
+    expect(notnull("b")).toBe(false);
+    const idx: any = await exec()(`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='flags_t'`, []);
+    const names = idx.rows.map((r: any) => r.name);
+    expect(names.some((n: string) => n.includes("unq_flags_t_c"))).toBe(false);
+    expect(names.some((n: string) => n.includes("idx_flags_t_d"))).toBe(false);
+  });
+
+  it("string @default values are SQL-escaped", async () => {
+    if (driver !== "sqlite") return;
+    const pk = { type: "INTEGER", meta: { primaryKey: true, auto: true } };
+    await new Migrator(exec(), "sqlite").migrateSchema({
+      DefEsc: { table: "def_esc", fields: { id: pk, label: { type: "string", meta: { default: "O'Brien" } } } as any, relations: [] } as any,
+    });
+    await exec()(`INSERT INTO ${qi("def_esc")} (${qi("id")}) VALUES (?)`, [1]);
+    const row: any = await exec()(`SELECT ${qi("label")} FROM ${qi("def_esc")} LIMIT 1`, []);
+    expect(row.rows[0].label).toBe("O'Brien");
+  });
+
   it("ensureTable is idempotent — repeated startup does not error", async () => {
     if (driver === "mongodb") return;
     const schema = {
@@ -2524,6 +2631,9 @@ describe("Migration runner", () => {
 
   it("applies an incremental change in a later batch", async () => {
     if (driver === "mongodb") return;
+    // `migrate` no longer silently drops removed NOT NULL columns; start from a
+    // clean table so leftovers from earlier tests don't require values.
+    await exec()(`DROP TABLE IF EXISTS ${qi("mig_run")}`);
     await runMigrations({
       exec: exec(), driver: driver as any, dir: migDir,
       schema: schemaFor({ stage1: { type: "TEXT", meta: {} } }),

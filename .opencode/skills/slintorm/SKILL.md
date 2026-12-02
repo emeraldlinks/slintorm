@@ -161,6 +161,14 @@ name: string;   // @maxLength:100     → throws ValidationError on insert
 If you want a real length guarantee, use `@maxLength`. `@length` sizes the
 column and nothing else.
 
+Caveats: `@length` only sizes **string** columns (string→`VARCHAR(n)`; it never
+sizes INTEGER/BOOLEAN/DATETIME or `@enum`'s `VARCHAR(255)`); it is applied when
+a column is **created/added**, existing columns are not re-typed; **SQLite does
+not enforce `VARCHAR(n)` width**. `@maxLength` is app validation only and never
+reaches the DB. Changing `@length`/`@maxLength` on an existing column is a
+meta-only change — `npx slintorm migrate` reports nothing to do; rebuild the
+column or write a manual migration for a real width change.
+
 ### 13. `pick()` returns unselected columns as `null`
 
 ```ts
