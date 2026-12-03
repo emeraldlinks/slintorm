@@ -1,24 +1,32 @@
 name: Publish
 
-# Publishing is now separated from testing (previously one job ran the suite
-# and then `npm publish` on every push to main) and is gated on a real tag.
-# `npm publish --access public` requires a tag, so version provenance is
-# reconstructable from git — previously 111 commits and 87 published versions
-# carried zero tags.
+# Publish on every push to `main`. The version is auto-bumped from the commit
+# message (conventional commits):
+#   - message contains `feat` → minor bump  x.(Y+1).0
+#   - message contains `fix`  → patch bump  x.Y.(Z+1)
+#   - otherwise                → patch bump  x.Y.(Z+1)   (so nothing is republished at the same version)
+# A tag `vX.Y.Z` is created and pushed back with a `[skip ci]` release commit.
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - "main"
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
   id-token: write # provenance
 
 jobs:
   verify:
     name: verify before publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,14 +37,6 @@ jobs:
       - run: npm run lint
       - run: npm run test:sqlite
       - run: npm run test:types
-      - name: Refuse to publish if the version does not match the tag
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          PKG="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "::error::tag $TAG does not match package.json version $PKG"
-            exit 1
-          fi
       - name: Refuse to publish if dist contains inline credentials
         run: |
           if grep -rEi 'postgres(ql)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@|mongodb(\+srv)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@' dist/ ; then
@@ -50,15 +50,53 @@ jobs:
     runs-on: ubuntu-latest
     environment: npm
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - run: npm ci
+      - run: npm run build
+      - name: Refuse to publish if dist contains inline credentials
+        run: |
+          if grep -rEi 'postgres(ql)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@|mongodb(\+srv)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@' dist/ ; then
+            echo "::error::credential found in dist/ — refusing to publish"
+            exit 1
+          fi
+
+      - name: Compute next version from commit message
+        id: bump
+        run: |
+          CUR="$(node -p "require('./package.json').version")"
+          MAJ="$(printf '%s' "$CUR" | cut -d. -f1)"
+          MIN="$(printf '%s' "$CUR" | cut -d. -f2)"
+          PAT="$(printf '%s' "$CUR" | cut -d. -f3 | cut -d- -f1)"
+          MSG="$(git log -1 --pretty=%B)"
+          if printf '%s' "$MSG" | grep -qi 'feat'; then
+            NEXT="$MAJ.$((MIN+1)).0"
+          elif printf '%s' "$MSG" | grep -qi 'fix'; then
+            NEXT="$MAJ.$MIN.$((PAT+1))"
+          else
+            NEXT="$MAJ.$MIN.$((PAT+1))"
+          fi
+          echo "current=$CUR next=$NEXT"
+          echo "next=$NEXT" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version (release commit + tag)
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "${{ steps.bump.outputs.next }}" -m "chore(release): %s [skip ci]"
+
       - run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Push release commit + tag back
+        run: git push origin HEAD:main --follow-tags

@@ -113,20 +113,28 @@ whole edge-reachable module graph — keep it passing.
 
 ## Releasing
 
-Publishing is tag-gated and automatic. To cut a release:
+Publishing is automatic on **every push to `main`** (`.github/workflows/publish.yml`).
+You don't bump versions or create tags by hand; the `publish` job auto-bumps the
+version from the pushed commit message (conventional commits):
+
+- message contains `feat` → **minor** bump `x.(Y+1).0`
+- message contains `fix` → **patch** bump `x.Y.(Z+1)`
+- otherwise → **patch** bump `x.Y.(Z+1)` (so it never republishes the same version)
+
+It then creates a `vX.Y.Z` tag + a `chore(release): … [skip ci]` commit and pushes
+them back, and `npm publish`es. (Update `CHANGELOG.md` yourself; it isn't automated.)
+
+Manual equivalent (what the workflow does):
 
 ```bash
-# 1. Bump the version and update CHANGELOG.md
-npm version 1.10.0          # edits package.json + creates a git commit and tag
-
-# 2. Push the tag — this triggers .github/workflows/publish.yml
+npm version 1.10.0            # bump + tag
+npm publish --provenance --access public
 git push origin main --follow-tags
 ```
 
 `publish.yml` re-verifies everything before it will publish, and refuses if:
 
 - `lint`, `test:types`, or the SQLite suite fails
-- the tag (`v1.10.0`) does not match `package.json`'s version
 - `dist/` contains a credential-shaped connection string
 
 It publishes with `--provenance`, so npm records which commit and workflow built
