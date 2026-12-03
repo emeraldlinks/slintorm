@@ -13,6 +13,7 @@ export function tsTypeToSqlType(field: string | FieldMeta) {
   if (t.includes("boolean") || t.includes("bool")) return "BOOLEAN";
   if (t.includes("date") || t.includes("time")) return "DATETIME";
 
-  // console.warn(`Unknown TS type "${tsType}", defaulting to TEXT`);
+  // Unknown / invalid type: warn (CLI noise) instead of silently emitting TEXT.
+  console.warn(`[slintorm] unknown/invalid type "${tsType}", defaulting to TEXT`);
   return "TEXT";
 }
