@@ -176,10 +176,11 @@ async function runFixture(): Promise<Record<string, any>> {
 
   const dist = join(root, 'dist-php');
   const port = await freePort();
-  let stderr = '';
+  let output = '';
   const server = spawn(phpBin, [
     '-d', 'enable_post_data_reading=0',
-    '-d', 'display_errors=1',
+    '-d', 'display_errors=stderr',
+    '-d', 'log_errors=1',
     '-S', `127.0.0.1:${port}`,
     '-t', dist,
     join(dist, 'index.php'),
@@ -188,15 +189,19 @@ async function runFixture(): Promise<Record<string, any>> {
     env: { ...process.env, VESK_APP_DEBUG: 'true', VESK_DB_DSN: `sqlite:${db}` },
     stdio: 'pipe',
   });
-  server.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+  server.stdout.on('data', (chunk) => { output += chunk.toString(); });
+  server.stderr.on('data', (chunk) => { output += chunk.toString(); });
+  const withOutput = (message: string): string => output ? `${message}\nPHP output:\n${output}` : message;
   try {
     const response = await waitFor(`http://127.0.0.1:${port}/api/orm`);
     if (response.status !== 200) {
-      throw new Error(`API route returned ${response.status}: ${await response.text()}${stderr ? `\nPHP stderr:\n${stderr}` : ''}`);
+      const body = await response.text();
+      await new Promise((r) => setTimeout(r, 500));
+      throw new Error(withOutput(`API route returned ${response.status}: ${body}`));
     }
     const raw = await response.text();
     try { return JSON.parse(raw) as Record<string, any>; }
-    catch { throw new Error(`${raw}${stderr ? `\nPHP stderr:\n${stderr}` : ''}`); }
+    catch { await new Promise((r) => setTimeout(r, 500)); throw new Error(withOutput(raw)); }
   } finally {
     server.kill('SIGTERM');
     rmSync(root, { recursive: true, force: true });
