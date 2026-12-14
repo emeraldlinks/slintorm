@@ -33,7 +33,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@vesk/types": "^0.10.0"
+    "@vesk/types": "^0.10.1"
   },
   "peerDependencies": {
     "slintorm": ">=1.10.0",
@@ -49,7 +49,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.13.0",
-    "@vesk/types": "^0.10.0",
+    "@vesk/types": "^0.10.1",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"
   },
