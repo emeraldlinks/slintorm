@@ -29,14 +29,37 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: emeraldlinks/veskTs
+          path: vesk
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.3
+          extensions: json, mbstring, curl, pdo_sqlite, pdo_mysql, pgsql
+          coverage: none
       - run: npm ci
       - run: npm run build
       - run: npm run lint
       - run: npm run test:sqlite
       - run: npm run test:types
+      - name: Build Vesk for the PHP API suite
+        run: |
+          npm ci
+          npm run build
+        working-directory: vesk
+      - name: PHP package install + suites
+        run: |
+          npm ci
+          npm run build
+          npm test
+        working-directory: php
+        env:
+          VESK_REPO: ${{ github.workspace }}/vesk
+          SLINT_REPO: ${{ github.workspace }}
       - name: Refuse to publish if dist contains inline credentials
         run: |
           if grep -rEi 'postgres(ql)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@|mongodb(\+srv)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@' dist/ ; then
@@ -74,17 +97,8 @@ jobs:
         id: bump
         run: |
           CUR="$(node -p "require('./package.json').version")"
-          MAJ="$(printf '%s' "$CUR" | cut -d. -f1)"
-          MIN="$(printf '%s' "$CUR" | cut -d. -f2)"
-          PAT="$(printf '%s' "$CUR" | cut -d. -f3 | cut -d- -f1)"
-          MSG="$(git log -1 --pretty=%B)"
-          if printf '%s' "$MSG" | grep -qi 'feat'; then
-            NEXT="$MAJ.$((MIN+1)).0"
-          elif printf '%s' "$MSG" | grep -qi 'fix'; then
-            NEXT="$MAJ.$MIN.$((PAT+1))"
-          else
-            NEXT="$MAJ.$MIN.$((PAT+1))"
-          fi
+          MSG="$(git log -1 --pretty=%s)"
+          NEXT="$(node scripts/next-version.mjs "$CUR" "$MSG")"
           echo "current=$CUR next=$NEXT"
           echo "next=$NEXT" >> "$GITHUB_OUTPUT"
 
@@ -100,3 +114,56 @@ jobs:
 
       - name: Push release commit + tag back
         run: git push origin HEAD:main --follow-tags
+
+  publish-php:
+    name: publish slintorm-php
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Compute next PHP package version
+        id: bump
+        working-directory: php
+        run: |
+          CUR="$(node -p "require('./package.json').version")"
+          MSG="$(git log -n 10 --pretty=%s | grep -viE '^chore\(release\)' | head -1 || true)"
+          NEXT="$(node ../scripts/next-version.mjs "$CUR" "$MSG")"
+          echo "current=$CUR next=$NEXT"
+          echo "next=$NEXT" >> "$GITHUB_OUTPUT"
+      - name: Bump PHP package version
+        working-directory: php
+        run: |
+          npm version "${{ steps.bump.outputs.next }}" --no-git-tag-version
+          npm ci
+          npm run build
+      - name: Refuse to publish if PHP dist contains inline credentials
+        run: |
+          if grep -rEi 'postgres(ql)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@|mongodb(\+srv)?://[^"'"'"'[:space:]]+:[^"'"'"'[:space:]]+@' php/dist/ ; then
+            echo "::error::credential found in php/dist/ — refusing to publish"
+            exit 1
+          fi
+      - name: Publish slintorm-php
+        working-directory: php
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Commit version bump and tag
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add php/package.json php/package-lock.json
+          git commit -m "chore(release): slintorm-php v${{ steps.bump.outputs.next }} [skip ci]"
+          git tag "slintorm-php-v${{ steps.bump.outputs.next }}"
+          git push origin HEAD:main --follow-tags

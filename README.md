@@ -895,6 +895,35 @@ Available from `slintorm/http-driver`:
 
 ---
 
+## Vesk on PHP shared hosting
+
+`slintorm-php` runs SlintORM inside Vesk's native PHP target. The PHP build
+bundles the generated schema and a PDO transport, so pages, API routes and
+queries answer without Node at request time. Node is still used for
+`slintorm generate`, migrations, and `vesk build`.
+
+```bash
+npx create-vesk@latest my-app --template shared-php
+cd my-app
+npm install
+npm run db:generate
+npm run build:php
+npm run start:php
+```
+
+The template deploys `dist-php/` to cPanel `public_html/` or an Nginx document
+root. SQLite is the default; MySQL, PostgreSQL, MongoDB and PostgREST are
+selected through `DATABASE_URL` (optionally `DB_DRIVER`), with legacy `VESK_*`
+aliases still accepted. Run `npx slintorm generate` after changing models, and
+keep a `defineModel()` call in scanned source so the generator can discover
+each model.
+
+See [`php/README.md`](php/README.md) for the runtime matrix, `DATABASE_URL` /
+`DB_DRIVER` configuration, `.htaccess`/Nginx rules, persistent-SQLite guidance,
+and deployment limits.
+
+---
+
 ## Notes
 
 - `fs` and `path` are only loaded when schema files are read from disk.

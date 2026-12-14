@@ -68,6 +68,8 @@
     "test:all": "node --import tsx/esm src/slintorm.test.ts",
     "test:suite": "node --import tsx/esm src/slintorm.test.ts",
     "test:types": "tsc -p tsconfig.json --noEmit",
+    "test:php": "npm --prefix php test",
+    "build:php": "npm --prefix php run build",
     "lint": "eslint src --max-warnings=249",
     "lint:fix": "eslint src --fix",
     "coverage": "c8 --reporter=text --reporter=json-summary --reporter=lcov --include=src --exclude='src/**/*.test.ts' --exclude='src/schema/**' --exclude='src/bin/**' node --import tsx/esm src/slintorm.test.ts",

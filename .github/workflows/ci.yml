@@ -44,6 +44,53 @@ jobs:
           fi
           echo "dist/ is credential-free."
 
+  # ── Native PHP runtime + Vesk plugin ──────────────────────────────────
+  # The PHP package lives in php/. It needs a built Vesk checkout because the
+  # API test runs a real compiled route through PHP's built-in server.
+  php:
+    name: test · php ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.2", "8.3"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: emeraldlinks/veskTs
+          path: vesk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: json, mbstring, curl, pdo_sqlite, pdo_mysql, pgsql
+          coverage: none
+      - name: Build Vesk
+        run: |
+          npm ci
+          npm run build
+        working-directory: vesk
+      - name: Build SlintORM
+        run: |
+          npm ci
+          npm run build
+      - name: Install PHP package
+        run: npm ci
+        working-directory: php
+      - name: Build PHP package
+        run: npm run build
+        working-directory: php
+      - name: PHP runtime, plugin, parity and Vesk API suites
+        run: npm test
+        working-directory: php
+        env:
+          VESK_REPO: ${{ github.workspace }}/vesk
+          SLINT_REPO: ${{ github.workspace }}
+
   # ── Edge (PostgREST) ──────────────────────────────────────────────────
   # Always runs, no credentials needed: PostgREST is tested against a mock HTTP
   # server. This is the path that makes Vercel Edge / Workers / Deno work, so it

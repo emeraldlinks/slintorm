@@ -1,0 +1,72 @@
+{
+  "name": "slintorm-php",
+  "version": "0.1.0",
+  "description": "Native PHP runtime and Vesk deployment plugin for SlintORM",
+  "license": "MIT",
+  "author": "Joseph Christopher",
+  "keywords": [
+    "slintorm",
+    "php",
+    "vesk",
+    "orm",
+    "shared-hosting"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx src/plugin.test.ts && tsx src/runtime.test.ts && tsx src/parity.test.ts && tsx src/api.test.ts && tsx src/vesk-template.e2e.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@vesk/types": "^0.10.0"
+  },
+  "peerDependencies": {
+    "slintorm": ">=1.10.0",
+    "vesk": ">=0.10.0"
+  },
+  "peerDependenciesMeta": {
+    "slintorm": {
+      "optional": true
+    },
+    "vesk": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.0",
+    "@vesk/types": "^0.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  },
+  "engines": {
+    "php": ">=8.2",
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/emeraldlinks/slintorm.git",
+    "directory": "php"
+  },
+  "homepage": "https://github.com/emeraldlinks/slintorm/tree/main/php#readme",
+  "bugs": {
+    "url": "https://github.com/emeraldlinks/slintorm/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
