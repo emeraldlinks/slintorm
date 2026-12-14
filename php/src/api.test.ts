@@ -176,6 +176,7 @@ async function runFixture(): Promise<Record<string, any>> {
 
   const dist = join(root, 'dist-php');
   const port = await freePort();
+  let stderr = '';
   const server = spawn(phpBin, [
     '-d', 'enable_post_data_reading=0',
     '-d', 'display_errors=1',
@@ -187,14 +188,15 @@ async function runFixture(): Promise<Record<string, any>> {
     env: { ...process.env, VESK_APP_DEBUG: 'true', VESK_DB_DSN: `sqlite:${db}` },
     stdio: 'pipe',
   });
+  server.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
   try {
     const response = await waitFor(`http://127.0.0.1:${port}/api/orm`);
     if (response.status !== 200) {
-      throw new Error(`API route returned ${response.status}: ${await response.text()}`);
+      throw new Error(`API route returned ${response.status}: ${await response.text()}${stderr ? `\nPHP stderr:\n${stderr}` : ''}`);
     }
     const raw = await response.text();
     try { return JSON.parse(raw) as Record<string, any>; }
-    catch { throw new Error(raw); }
+    catch { throw new Error(`${raw}${stderr ? `\nPHP stderr:\n${stderr}` : ''}`); }
   } finally {
     server.kill('SIGTERM');
     rmSync(root, { recursive: true, force: true });
