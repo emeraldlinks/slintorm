@@ -11,6 +11,7 @@ import {
   assertDriverSupported,
 } from "./runtime.js";
 import { runMigrations, migrationPlan } from "./migration-history.js";
+import generateSchema from "./generator.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -3279,6 +3280,71 @@ const insertLine = seen.find((l) => l.includes("INSERT") || l.includes('"action"
     expect(out.sql.includes("to_tsvector('english',")).toBe(false);
   });
 });
+
+  if (driver === "sqlite") describe("Schema generator", () => {
+    it("generates multiple typed models from single-quoted definitions", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "slintorm-generator-quotes-"));
+      const src = path.join(root, "src");
+      fs.mkdirSync(src, { recursive: true });
+      fs.writeFileSync(path.join(src, "user.ts"), `
+export interface User { name: string; }
+      `);
+      fs.writeFileSync(path.join(src, "post.ts"), `
+export interface Post { title: string; }
+      `);
+      fs.writeFileSync(path.join(src, "register.ts"), `
+export async function registerModels(orm: any) {
+  await orm.defineModel<User>('user', 'User');
+  await orm.defineModel<Post>('post', 'Post');
+}
+      `);
+      try {
+        const generated = await generateSchema(src);
+        const jsonPath = path.join(src, "schema", "generated.json");
+        const json = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+        expect(generated.User.table).toBe("user");
+        expect(generated.Post.table).toBe("post");
+        expect(json.User.table).toBe("user");
+        expect(json.Post.table).toBe("post");
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("skips .d.ts declaration files", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "slintorm-generator-dts-"));
+      const src = path.join(root, "src");
+      fs.mkdirSync(src, { recursive: true });
+      fs.writeFileSync(path.join(src, "user.ts"), `
+export interface User { name: string; }
+      `);
+      // Declaration files carry no runtime schema; parsing them produces
+      // "Expected interface name" noise and phantom models.
+      fs.writeFileSync(path.join(src, "ghost.d.ts"), `
+declare module "@vesk/types" {
+  interface VeskLocals { db: unknown }
+}
+export interface Phantom { shouldNotExist: string; }
+      `);
+      fs.writeFileSync(path.join(src, "register.ts"), `
+export async function registerModels(orm: any) {
+  await orm.defineModel<User>('user', 'User');
+}
+      `);
+      try {
+        const generated = await generateSchema(src);
+        const jsonPath = path.join(src, "schema", "generated.json");
+        const json = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+        expect(generated.User.table).toBe("user");
+        expect((generated as any).Phantom).toBe(undefined);
+        expect((json as any).Phantom).toBe(undefined);
+        expect(Object.keys(json).length).toBe(1);
+        expect(json).toHaveProperty("User");
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
 
   // ── Execute ─────────────────────────────────────────────────────────
   await run();

@@ -2598,13 +2598,28 @@ final class Model {
     return $rows;
   }
 
-  public function update(mixed $data): int {
+  /**
+   * Node parity: update(where, data) updates every row matching 'where' and
+   * returns the updated record (null when nothing matched). The legacy
+   * single-argument form update(data) — primary key inside 'data' — keeps
+   * working and keeps returning the affected row count.
+   */
+  public function update(mixed $filter, mixed $data = null): mixed {
+    $filter = slintorm_data($filter);
+    if ($data === null) {
+      $pk = $this->primaryKey();
+      if (!array_key_exists($pk, $filter)) throw new RuntimeException('Slintorm: update requires the primary key "' . $pk . '".');
+      $id = $filter[$pk];
+      unset($filter[$pk]);
+      return $this->query()->where($pk, $id)->update($filter);
+    }
     $data = slintorm_data($data);
-    $pk = $this->primaryKey();
-    if (!array_key_exists($pk, $data)) throw new RuntimeException('Slintorm: update requires the primary key "' . $pk . '".');
-    $id = $data[$pk];
-    unset($data[$pk]);
-    return $this->query()->where($pk, $id)->update($data);
+    if (count($filter) === 0) throw new RuntimeException("Slintorm: Update 'where' condition required");
+    if (count($data) === 0) throw new RuntimeException('Slintorm: Update data cannot be empty');
+    $query = $this->query();
+    foreach ($filter as $column => $value) $query->where((string)$column, $value);
+    $query->update($data);
+    return $this->get($filter);
   }
 
   public function upsert(mixed $filter, mixed $data): string {
@@ -2646,12 +2661,22 @@ final class Model {
     return $this->query()->getPaginated($page, $perPage);
   }
 
-  public function delete(mixed $id): int {
+  /**
+   * Node parity: delete(filter) removes (or soft-deletes) every row matching
+   * the filter and returns the affected row count. The legacy scalar form
+   * delete(id) keeps working.
+   */
+  public function delete(mixed $idOrFilter): int {
+    if (is_array($idOrFilter) || is_object($idOrFilter)) {
+      $filter = slintorm_data($idOrFilter);
+      if (count($filter) === 0) throw new RuntimeException('Slintorm: Delete filter cannot be empty');
+      return $this->deleteWhere($filter);
+    }
     $softField = slintorm_soft_delete_field($this->meta());
     if ($softField !== null) {
-      return $this->query()->where($this->primaryKey(), $id)->update([$softField => slintorm_now()]);
+      return $this->query()->where($this->primaryKey(), $idOrFilter)->update([$softField => slintorm_now()]);
     }
-    return $this->query()->where($this->primaryKey(), $id)->delete();
+    return $this->query()->where($this->primaryKey(), $idOrFilter)->delete();
   }
 
   public function hardDelete(mixed $id): int {
@@ -2691,7 +2716,8 @@ final class OrmManager {
   private string $proxyLastId = '';
   private array $databases = [];
 
-  public function __construct(array $cfg = []) {
+  public function __construct(array|object $cfg = []) {
+    $cfg = is_array($cfg) ? $cfg : (array)$cfg;
     $this->cfg = $cfg;
     $this->schema = is_array($cfg['schema'] ?? null) ? $cfg['schema'] : slintorm_schema();
     $this->driverName = slintorm_driver($cfg);
@@ -2763,6 +2789,14 @@ final class OrmManager {
 
   public function model(string $name): Model {
     return new Model($this, $name);
+  }
+
+  public function defineModel(string $table, ?string $modelName = null, mixed $hooks = null): Model {
+    $name = $modelName ?? $table;
+    if ($name !== '' && isset($this->schema[$name]) && is_array($this->schema[$name]) && !isset($this->schema[$name]['table'])) {
+      $this->schema[$name]['table'] = $table;
+    }
+    return $this->model($name);
   }
 
   public function table(string $table): QueryBuilder {

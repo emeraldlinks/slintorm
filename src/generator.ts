@@ -329,7 +329,7 @@ function readFiles(dir: string): string[] {
     if (e.isDirectory()) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "schema") continue;
       out.push(...readFiles(p));
-    } else if (e.isFile() && e.name.endsWith(".ts") && e.name !== "generated.ts" && !e.name.match(/\.(test|spec)\.ts$/)) {
+    } else if (e.isFile() && e.name.endsWith(".ts") && e.name !== "generated.ts" && !e.name.endsWith(".d.ts") && !e.name.match(/\.(test|spec)\.ts$/)) {
       out.push(p);
     }
   }

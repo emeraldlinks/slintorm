@@ -47,6 +47,13 @@ $updated = $orm->DB->User->update(['id' => $created['id'], 'name' => 'Ada Lovela
 $after = $orm->DB->User->find($created['id']);
 $deleted = $orm->DB->User->delete($bob['id']);
 $final = $orm->DB->User->count();
+$cara = $orm->DB->User->create(['name' => 'Cara', 'email' => 'cara@example.com']);
+$nodeUpdated = $orm->DB->User->update(['name' => 'Ada Lovelace'], ['email' => 'ada-new@example.com']);
+$nodeDeleted = $orm->DB->User->delete(['name' => 'Cara']);
+$emptyFilterMsg = '';
+try { $orm->DB->User->update([], ['name' => 'x']); } catch (Throwable $e) { $emptyFilterMsg = $e->getMessage(); }
+$emptyDeleteMsg = '';
+try { $orm->DB->User->delete([]); } catch (Throwable $e) { $emptyDeleteMsg = $e->getMessage(); }
 echo json_encode([
   'created' => $created,
   'found' => $found,
@@ -56,6 +63,10 @@ echo json_encode([
   'after' => $after,
   'deleted' => $deleted,
   'final' => $final,
+  'nodeUpdated' => $nodeUpdated,
+  'nodeDeleted' => $nodeDeleted,
+  'emptyFilterMsg' => $emptyFilterMsg,
+  'emptyDeleteMsg' => $emptyDeleteMsg,
 ], JSON_THROW_ON_ERROR);
 `;
   writeFileSync(join(root, 'run.php'), script, 'utf-8');
@@ -114,6 +125,18 @@ it('performs native SQLite CRUD through the PHP runtime', () => {
   assert(result.final === 1, 'count after delete');
 });
 
+it('supports Node-style update(where, data) and delete(filter)', () => {
+  const result = runPhp();
+  const nodeUpdated = result.nodeUpdated as Record<string, unknown>;
+  assert(nodeUpdated !== null && typeof nodeUpdated === 'object', 'update(where, data) returns the updated record');
+  assert(nodeUpdated.email === 'ada-new@example.com', 'node-style update applies the partial');
+  assert(nodeUpdated.name === 'Ada Lovelace', 'node-style update keeps untouched fields');
+  assert(result.nodeDeleted === 1, 'delete(filter) returns the affected row count');
+  assert(result.final === 1, 'delete(filter) removed only the matching row');
+  assert(String(result.emptyFilterMsg).includes('where'), 'empty update filter throws');
+  assert(String(result.emptyDeleteMsg).includes('empty'), 'empty delete filter throws');
+});
+
 it('round-trips @json fields', () => {
   const result = runPhp();
   const found = result.found as Record<string, unknown>;
@@ -151,6 +174,68 @@ echo json_encode(['driver' => $driver, 'dsn' => \\Slintorm\\slintorm_dsn($driver
 `, { VESK_SQLITE_PATH: db });
   assert(result.driver === 'sqlite', `legacy driver: ${String(result.driver)}`);
   assert(result.dsn === 'sqlite:' + db, `legacy dsn: ${String(result.dsn)}`);
+});
+
+it('registers multiple typed models through object config', () => {
+  const root = mkdtempSync(join(tmpdir(), 'slintorm-php-multi-model-'));
+  const multiSchema = {
+    User: {
+      primaryKey: 'id',
+      fields: {
+        id: { type: 'number | undefined', originalType: 'number', optional: true, meta: {} },
+        name: { type: 'string', originalType: 'string', optional: false, meta: {} },
+      },
+    },
+    Post: {
+      primaryKey: 'id',
+      fields: {
+        id: { type: 'number | undefined', originalType: 'number', optional: true, meta: {} },
+        title: { type: 'string', originalType: 'string', optional: false, meta: {} },
+      },
+    },
+  };
+  const runtimeSchema = {
+    User: multiSchema.User,
+    Post: multiSchema.Post,
+  };
+  const globalSchema = {
+    User: { ...multiSchema.User, table: 'user' },
+    Post: { ...multiSchema.Post, table: 'posts' },
+  };
+  writeFileSync(join(root, 'runtime.php'), PHP_RUNTIME, 'utf-8');
+  writeFileSync(join(root, 'schema.php'), `<?php\nreturn json_decode(${phpLiteral(JSON.stringify(globalSchema))}, true, 512, JSON_THROW_ON_ERROR);\n`, 'utf-8');
+  const db = join(root, 'app.sqlite');
+  const script = `<?php
+require __DIR__ . '/runtime.php';
+$orm = new \\Slintorm\\OrmManager((object)['driver' => 'sqlite', 'databaseUrl' => ${phpLiteral(db)}, 'schema' => json_decode(${phpLiteral(JSON.stringify(runtimeSchema))}, true, 512, JSON_THROW_ON_ERROR)]);
+$orm->defineModel('user', 'User');
+$orm->defineModel('posts', 'Post');
+$orm->pdo()->exec('CREATE TABLE user (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
+$orm->pdo()->exec('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
+$user = $orm->DB->User->create(['name' => 'Ada']);
+$post = $orm->DB->Post->create(['title' => 'Hello']);
+echo json_encode([
+  'schema' => $orm->schema(),
+  'user' => $user,
+  'post' => $post,
+  'users' => $orm->DB->User->getAll(),
+  'posts' => $orm->DB->Post->getAll(),
+], JSON_THROW_ON_ERROR);
+`;
+  writeFileSync(join(root, 'run.php'), script, 'utf-8');
+  try {
+    const raw = execFileSync('php', ['-d', 'display_errors=1', '-d', 'error_reporting=E_ALL', join(root, 'run.php')], { encoding: 'utf-8' });
+    const result = JSON.parse(raw) as Record<string, unknown>;
+    const schemaResult = result.schema as Record<string, Record<string, unknown>>;
+    assert(schemaResult.User.table === 'user', 'User table assigned from defineModel');
+    assert(schemaResult.Post.table === 'posts', 'Post table assigned from defineModel');
+    assert((result.user as Record<string, unknown>).name === 'Ada', 'User CRUD');
+    assert((result.post as Record<string, unknown>).title === 'Hello', 'Post CRUD');
+    assert((result.users as Array<Record<string, unknown>>).length === 1, 'User listing');
+    assert((result.posts as Array<Record<string, unknown>>).length === 1, 'Post listing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
